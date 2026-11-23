@@ -2,37 +2,44 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import 'package:servidor_jueguito/base_datos.dart';
+import 'package:servidor_jueguito/sistema_rangos.dart';
 
 class Jugador {
   final String usuario;
+  final bool esInvitado;
   WebSocketChannel canal;
   String? codigoSala;
   bool seRindio = false;
-  List<dynamic> tablero = []; 
+  List<dynamic> tablero = [];
   int puntuacion = 0;
-  
-  Jugador(this.usuario, this.canal);
+
+  Jugador(this.usuario, this.canal, {this.esInvitado = false});
 }
 
 class Sala {
   final String codigo;
   final Jugador anfitrion;
+  final bool esCompetitiva;
   final List<Jugador> jugadores = [];
 
   final Map<String, int> zonasReclamadas = {};
-  
-  // Usamos el objeto Jugador para identificar conexiones reales, no nombres
-  final Set<Jugador> jugadoresListos = {}; 
+  final Set<Jugador> jugadoresListos = {};
   final Set<Jugador> jugadoresTerminaronTurno = {};
-  
-  bool enJuego = false;
-  String mapa; 
-  final Map<String, List<int>> turnosZonasReclamadas = {};
-  
-  final List<Map<String, dynamic>> zonasReclamadasEnEsteTurno = []; 
-  final Map<String, Timer> timersDesconexion = {}; 
 
-  Sala(this.codigo, this.anfitrion, {this.mapa = 'mapa1'}) {
+  bool enJuego = false;
+  String mapa;
+  final Map<String, List<int>> turnosZonasReclamadas = {};
+
+  final List zonasReclamadasEnEsteTurno = [];
+  final Map<String, Timer> timersDesconexion = {};
+
+  Sala(
+    this.codigo,
+    this.anfitrion, {
+    this.mapa = 'mapa1',
+    this.esCompetitiva = false,
+  }) {
     jugadores.add(anfitrion);
   }
 
@@ -42,10 +49,17 @@ class Sala {
 }
 
 class GestorSalas {
+  final BaseDatos _db;
   final Map<String, Sala> _salas = {};
   final Map<WebSocketChannel, Jugador> _conexionesActivas = {};
 
-  void manejarConexion(WebSocketChannel canal, String usuario) {
+  GestorSalas(this._db);
+
+  void manejarConexion(
+    WebSocketChannel canal,
+    String usuario, {
+    bool esInvitado = false,
+  }) {
     Sala? salaRecuperada;
     Jugador? jugadorPerdido;
 
@@ -68,17 +82,17 @@ class GestorSalas {
 
       _enviar(canal, {
         'tipo': 'partida_lista',
-        'mapa': salaRecuperada.mapa
+        'mapa': salaRecuperada.mapa,
+        'esCompetitiva': salaRecuperada.esCompetitiva,
       });
 
       _notificarRival(jugadorPerdido, {
         'tipo': 'lobby_actualizado',
         'mensaje': 'Tu rival se ha reconectado a la partida',
-        'jugadores': salaRecuperada.obtenerNombresJugadores()
+        'jugadores': salaRecuperada.obtenerNombresJugadores(),
       });
-      
     } else {
-      final jugador = Jugador(usuario, canal);
+      final jugador = Jugador(usuario, canal, esInvitado: esInvitado);
       _conexionesActivas[canal] = jugador;
 
       canal.stream.listen(
@@ -96,22 +110,52 @@ class GestorSalas {
     }
   }
 
+  Map<String, dynamic>? _aplicarCambioRango(String usuario, bool gano) {
+    final rangoActual = _db.obtenerRango(usuario);
+    if (rangoActual == null) return null;
+
+    final resultado = SistemaRangos.calcularNuevoEstado(
+      nivelActual: rangoActual['nivel']!,
+      puntosActuales: rangoActual['puntos']!,
+      gano: gano,
+    );
+
+    _db.actualizarRango(usuario, resultado.nivelIndex, resultado.puntos);
+    return resultado.toJson();
+  }
+
   void _procesarMensaje(Jugador jugador, Map<String, dynamic> datos) {
     final accion = datos['accion'];
 
     switch (accion) {
       case 'crear_sala':
+        final bool esCompetitiva = datos['esCompetitiva'] == true;
+
+        if (esCompetitiva && jugador.esInvitado) {
+          _enviar(jugador.canal, {
+            'tipo': 'error',
+            'mensaje': 'Debes iniciar sesión para crear una sala competitiva.',
+          });
+          return;
+        }
+
         String codigo = _generarCodigo();
         jugador.codigoSala = codigo;
         final mapaElegido = datos['mapa'] ?? 'mapa1';
-        final nuevaSala = Sala(codigo, jugador, mapa: mapaElegido);
+        final nuevaSala = Sala(
+          codigo,
+          jugador,
+          mapa: mapaElegido,
+          esCompetitiva: esCompetitiva,
+        );
         _salas[codigo] = nuevaSala;
 
         _enviar(jugador.canal, {
           'tipo': 'sala_creada',
           'codigo': codigo,
-          'mapa': mapaElegido, 
-          'jugadores': nuevaSala.obtenerNombresJugadores()
+          'mapa': mapaElegido,
+          'esCompetitiva': esCompetitiva,
+          'jugadores': nuevaSala.obtenerNombresJugadores(),
         });
         break;
 
@@ -120,6 +164,14 @@ class GestorSalas {
         final sala = _salas[codigo];
 
         if (sala != null) {
+          if (sala.esCompetitiva && jugador.esInvitado) {
+            _enviar(jugador.canal, {
+              'tipo': 'error',
+              'mensaje': 'Esta es una sala competitiva. Inicia sesión para entrar.',
+            });
+            return;
+          }
+
           if (sala.enJuego) {
             _enviar(jugador.canal, {'tipo': 'error', 'mensaje': 'La partida ya comenzó'});
           } else if (sala.jugadores.length >= 6) {
@@ -130,13 +182,14 @@ class GestorSalas {
             _enviar(jugador.canal, {
               'tipo': 'unido_exitosamente',
               'codigo': codigo,
-              'mapa': sala.mapa, 
+              'mapa': sala.mapa,
+              'esCompetitiva': sala.esCompetitiva,
               'anfitrion': sala.anfitrion.usuario,
               'jugadores': sala.obtenerNombresJugadores(),
             });
             _notificarSala(sala, {
               'tipo': 'lobby_actualizado',
-              'jugadores': sala.obtenerNombresJugadores()
+              'jugadores': sala.obtenerNombresJugadores(),
             });
           }
         } else {
@@ -147,9 +200,13 @@ class GestorSalas {
       case 'iniciar_partida':
         final sala = _salas[jugador.codigoSala];
         if (sala != null && sala.anfitrion == jugador) {
-          if (sala.jugadores.length >= 2) { 
+          if (sala.jugadores.length >= 2) {
             sala.enJuego = true;
-            _notificarSala(sala, {'tipo': 'partida_lista', 'mapa': sala.mapa}); 
+            _notificarSala(sala, {
+              'tipo': 'partida_lista',
+              'mapa': sala.mapa,
+              'esCompetitiva': sala.esCompetitiva,
+            });
           } else {
             _enviar(jugador.canal, {'tipo': 'error', 'mensaje': 'Se necesitan al menos 2 jugadores'});
           }
@@ -160,19 +217,21 @@ class GestorSalas {
         final sala = _salas[jugador.codigoSala];
         if (sala != null && sala.enJuego) {
           final idZona = datos['idZona'];
-          final turno = datos['turno']; 
-          if (!sala.turnosZonasReclamadas.containsKey(idZona)) sala.turnosZonasReclamadas[idZona] = [];
+          final turno = datos['turno'];
+          if (!sala.turnosZonasReclamadas.containsKey(idZona)) {
+            sala.turnosZonasReclamadas[idZona] = [];
+          }
           final turnosDeEstaZona = sala.turnosZonasReclamadas[idZona]!;
           if (!turnosDeEstaZona.contains(turno)) {
             turnosDeEstaZona.add(turno);
-            turnosDeEstaZona.sort(); 
+            turnosDeEstaZona.sort();
           }
           final lugar = turnosDeEstaZona.indexOf(turno) + 1;
-          
+
           sala.zonasReclamadasEnEsteTurno.add({
             'idZona': idZona,
             'lugar': lugar,
-            'usuario': jugador.usuario
+            'usuario': jugador.usuario,
           });
         }
         break;
@@ -184,7 +243,7 @@ class GestorSalas {
           _notificarSala(sala, {
             'tipo': 'actualizacion_listos',
             'listos': sala.jugadoresListos.length,
-            'total': sala.jugadores.length
+            'total': sala.jugadores.length,
           });
         }
         break;
@@ -192,7 +251,11 @@ class GestorSalas {
       case 'tirar_dados':
         final sala = _salas[jugador.codigoSala];
         if (sala != null && sala.anfitrion == jugador) {
-          _notificarSala(sala, {'tipo': 'nuevos_dados', 'dado1': Random().nextInt(6) + 1, 'dado2': Random().nextInt(6) + 1});
+          _notificarSala(sala, {
+            'tipo': 'nuevos_dados',
+            'dado1': Random().nextInt(6) + 1,
+            'dado2': Random().nextInt(6) + 1,
+          });
         }
         break;
 
@@ -201,15 +264,15 @@ class GestorSalas {
         if (sala != null && sala.enJuego) {
           jugador.tablero = datos['tablero'] ?? [];
           jugador.puntuacion = datos['puntuacion'] ?? 0;
-          
+
           sala.jugadoresTerminaronTurno.add(jugador);
 
           if (sala.jugadoresTerminaronTurno.length >= sala.jugadores.length) {
-            sala.jugadoresTerminaronTurno.clear(); 
-            
+            sala.jugadoresTerminaronTurno.clear();
+
             Map<String, dynamic> tableros = {};
             Map<String, int> puntuaciones = {};
-            for(var j in sala.jugadores) {
+            for (var j in sala.jugadores) {
               tableros[j.usuario] = j.tablero;
               puntuaciones[j.usuario] = j.puntuacion;
             }
@@ -220,9 +283,9 @@ class GestorSalas {
               'dado2': Random().nextInt(6) + 1,
               'tableros': tableros,
               'puntuaciones': puntuaciones,
-              'avisos_zonas': sala.zonasReclamadasEnEsteTurno
+              'avisos_zonas': sala.zonasReclamadasEnEsteTurno,
             });
-            
+
             sala.zonasReclamadasEnEsteTurno.clear();
           }
         }
@@ -235,72 +298,105 @@ class GestorSalas {
       case 'declarar_victoria':
         final sala = _salas[jugador.codigoSala];
         if (sala != null && sala.enJuego) {
-          List<Map<String, dynamic>> ranking = sala.jugadores.map((j) => {
-            'usuario': j.usuario,
-            'puntuacion': j.puntuacion,
-            'tablero': j.tablero
-          }).toList();
-          
+          final ranking = sala.jugadores
+              .map((j) => {
+                  'usuario': j.usuario,
+                  'puntuacion': j.puntuacion,
+                  'tablero': j.tablero,
+                })
+            .toList();
+
           ranking.sort((a, b) => (b['puntuacion'] as int).compareTo(a['puntuacion'] as int));
 
+          if (sala.esCompetitiva) {
+            for (int i = 0; i < ranking.length; i++) {
+              final item = ranking[i];
+              final gano = i == 0;
+              final infoRango = _aplicarCambioRango(item['usuario'] as String, gano);
+              if (infoRango != null) {
+                item['rango'] = infoRango;
+              }
+            }
+          }
+
           _notificarSala(sala, {
-            'tipo': 'fin_de_partida', 
-            'ranking': ranking
+            'tipo': 'fin_de_partida',
+            'esCompetitiva': sala.esCompetitiva,
+            'ranking': ranking,
           });
-          _salas.remove(sala.codigo); 
+          _salas.remove(sala.codigo);
         }
         break;
 
       case 'rendirse':
-        jugador.seRindio = true; 
+        jugador.seRindio = true;
         _manejarDesconexion(jugador);
         break;
     }
   }
 
+  void _procesarAbandonoEnJuego(Sala sala, Jugador jugadorQueSalio, String mensaje) {
+    sala.jugadores.remove(jugadorQueSalio);
+    sala.jugadoresListos.remove(jugadorQueSalio);
+    sala.jugadoresTerminaronTurno.remove(jugadorQueSalio);
+
+    Map<String, dynamic> cambiosRango = {};
+    if (sala.esCompetitiva) {
+      _aplicarCambioRango(jugadorQueSalio.usuario, false);
+      for (var restante in sala.jugadores) {
+        final info = _aplicarCambioRango(restante.usuario, true);
+        if (info != null) {
+          cambiosRango[restante.usuario] = info;
+        }
+      }
+    }
+
+    _notificarSala(sala, {
+      'tipo': 'victoria_por_abandono',
+      'esCompetitiva': sala.esCompetitiva,
+      'cambiosRango': cambiosRango,
+      'mensaje': mensaje,
+    });
+    _salas.remove(sala.codigo);
+  }
+
   void _manejarDesconexion(Jugador jugador) {
     _conexionesActivas.remove(jugador.canal);
-    
+
     if (jugador.codigoSala != null) {
       final sala = _salas[jugador.codigoSala];
       if (sala != null) {
         if (sala.enJuego) {
           if (jugador.seRindio) {
-            sala.jugadores.remove(jugador);
-            sala.jugadoresListos.remove(jugador);
-            sala.jugadoresTerminaronTurno.remove(jugador);
-            
-            _notificarSala(sala, {
-              'tipo': 'victoria_por_abandono',
-              'mensaje': sala.anfitrion == jugador 
-                  ? 'El anfitrión se ha rendido. Victoria por abandono' 
-                  : 'Tu rival ha huido. Has ganado por abandono'
-            });
-            _salas.remove(jugador.codigoSala);
+            _procesarAbandonoEnJuego(
+              sala,
+              jugador,
+              sala.anfitrion == jugador
+                  ? 'El anfitrión se ha rendido. Victoria por abandono'
+                  : 'Tu rival ha huido. Has ganado por abandono',
+            );
           } else {
             _notificarRival(jugador, {
               'tipo': 'lobby_actualizado',
               'mensaje': 'Tu rival se desconectó. Démosle 20 segundos para regresar...',
-              'jugadores': sala.obtenerNombresJugadores()
+              'jugadores': sala.obtenerNombresJugadores(),
             });
 
             sala.timersDesconexion[jugador.usuario] = Timer(const Duration(seconds: 20), () {
-              sala.jugadores.remove(jugador);
-              sala.jugadoresListos.remove(jugador);
-              sala.jugadoresTerminaronTurno.remove(jugador);
-              
-              _notificarSala(sala, {
-                'tipo': 'victoria_por_abandono',
-                'mensaje': 'Tu rival perdió la conexión a internet. Has ganado por abandono'
-              });
-              _salas.remove(jugador.codigoSala);
+              if (_salas.containsKey(sala.codigo)) {
+                _procesarAbandonoEnJuego(
+                  sala,
+                  jugador,
+                  'Tu rival perdió la conexión a internet. Has ganado por abandono',
+                );
+              }
             });
           }
         } else {
           sala.jugadores.remove(jugador);
           sala.jugadoresListos.remove(jugador);
           sala.jugadoresTerminaronTurno.remove(jugador);
-          
+
           if (sala.anfitrion == jugador) {
             _notificarSala(sala, {'tipo': 'sala_cerrada', 'razon': 'El anfitrión cerró la sala.'});
             _salas.remove(jugador.codigoSala);
@@ -310,7 +406,7 @@ class GestorSalas {
             } else {
               _notificarSala(sala, {
                 'tipo': 'lobby_actualizado',
-                'jugadores': sala.obtenerNombresJugadores()
+                'jugadores': sala.obtenerNombresJugadores(),
               });
             }
           }
@@ -322,7 +418,9 @@ class GestorSalas {
   void _notificarSala(Sala sala, Map<String, dynamic> mensaje) {
     final payload = jsonEncode(mensaje);
     for (var j in sala.jugadores) {
-      try { j.canal.sink.add(payload); } catch (_) {} 
+      try {
+        j.canal.sink.add(payload);
+      } catch (_) {}
     }
   }
 
@@ -333,22 +431,28 @@ class GestorSalas {
       final payload = jsonEncode(mensaje);
       for (var rival in sala.jugadores) {
         if (rival.usuario != jugador.usuario) {
-          try { rival.canal.sink.add(payload); } catch (_) {}
+          try {
+            rival.canal.sink.add(payload);
+          } catch (_) {}
         }
       }
     }
   }
 
   void _enviar(WebSocketChannel canal, Map<String, dynamic> mensaje) {
-    try { canal.sink.add(jsonEncode(mensaje)); } catch (_) {}
+    try {
+      canal.sink.add(jsonEncode(mensaje));
+    } catch (_) {}
   }
 
   String _generarCodigo() {
-    const caracteres = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; 
+    const caracteres = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     final rnd = Random();
     String codigo;
     do {
-      codigo = String.fromCharCodes(Iterable.generate(4, (_) => caracteres.codeUnitAt(rnd.nextInt(caracteres.length))));
+      codigo = String.fromCharCodes(
+        Iterable.generate(4, (_) => caracteres.codeUnitAt(rnd.nextInt(caracteres.length))),
+      );
     } while (_salas.containsKey(codigo));
     return codigo;
   }

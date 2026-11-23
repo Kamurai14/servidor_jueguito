@@ -1,3 +1,4 @@
+import 'package:servidor_jueguito/sistema_rangos.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:shelf/shelf.dart';
@@ -14,7 +15,7 @@ import 'package:servidor_jueguito/gestor_salas.dart';
 const String secretoJWT = 'mi_secreto_super_seguro'; 
 
 final db = BaseDatos();
-final gestorSalas = GestorSalas();
+final gestorSalas = GestorSalas(db);
 
 // --- SISTEMA ANTI FUERZA BRUTA ---
 final Map<String, int> intentosFallidos = {};
@@ -164,6 +165,40 @@ void main(List<String> args) async {
     }
   });
 
+  // ==========================================
+  // 3.5 RUTA DE PERFIL Y RANGO COMPETITIVO (Protegida con JWT)
+  // ==========================================
+  router.get('/perfil', (Request request) async {
+    try {
+      final authHeader = request.headers['Authorization'];
+      if (authHeader == null || !authHeader.startsWith('Bearer ')) {
+        return Response.forbidden(jsonEncode({'error': 'Token no proporcionado'}));
+      }
+
+      final token = authHeader.substring(7);
+      final jwt = JWT.verify(token, SecretKey(secretoJWT));
+      final nombreUsuario = jwt.payload['nombre'] as String;
+
+      final rango = db.obtenerRango(nombreUsuario);
+      if (rango == null) {
+        return Response.notFound(jsonEncode({'error': 'Usuario no encontrado'}));
+      }
+
+      final nivelIndex = rango['nivel']!;
+      return Response.ok(
+        jsonEncode({
+          'usuario': nombreUsuario,
+          'nivelIndex': nivelIndex,
+          'nombreNivel': SistemaRangos.obtenerNombre(nivelIndex),
+          'puntos': rango['puntos']!,
+        }),
+        headers: {'Content-Type': 'application/json'},
+      );
+    } catch (e) {
+      return Response.forbidden(jsonEncode({'error': 'Token inválido o caducado'}));
+    }
+  });
+
  // ==========================================
   // 4. ENDPOINT MULTIJUGADOR (WEBSOCKETS)
   // ==========================================
@@ -172,8 +207,8 @@ void main(List<String> args) async {
     final invitado = request.url.queryParameters['invitado'];
 
     String usuarioJugador;
+    bool esInvitado = false;
 
-    // Si trae token, validamos que sea un usuario registrado
     if (token != null) {
       try {
         final jwt = JWT.verify(token, SecretKey(secretoJWT));
@@ -183,18 +218,15 @@ void main(List<String> args) async {
           jsonEncode({'error': 'Token inválido o expirado'}),
         );
       }
-    }
-    // Si no trae token pero trae el pase de invitado, lo dejamos entrar
-    else if (invitado != null && invitado.startsWith('Anonimo')) {
+    } else if (invitado != null && invitado.startsWith('Anonimo')) {
       usuarioJugador = invitado;
-    }
-    // Si no trae ninguno de los dos, lo pateamos
-    else {
+      esInvitado = true;
+    } else {
       return Response.forbidden(jsonEncode({'error': 'No autorizado'}));
     }
 
     final handler = webSocketHandler((webSocket, _) {
-      gestorSalas.manejarConexion(webSocket, usuarioJugador);
+      gestorSalas.manejarConexion(webSocket, usuarioJugador, esInvitado: esInvitado);
     }, pingInterval: const Duration(seconds: 5));
 
     return await handler(request);
