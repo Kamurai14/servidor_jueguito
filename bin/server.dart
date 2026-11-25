@@ -7,12 +7,11 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 
-// Importaciones corregidas usando 'package:'
-import 'package:servidor_jueguito/base_datos.dart'; 
+import 'package:servidor_jueguito/base_datos.dart';
 import 'package:servidor_jueguito/gestor_salas.dart';
 
 // --- VARIABLES GLOBALES ---
-const String secretoJWT = 'mi_secreto_super_seguro'; 
+const String secretoJWT = 'mi_secreto_super_seguro';
 
 final db = BaseDatos();
 final gestorSalas = GestorSalas(db);
@@ -24,7 +23,6 @@ final Map<String, DateTime> cuentasBloqueadas = {};
 // --- MIDDLEWARE PARA PERMITIR CONEXIONES WEB (CORS) ---
 Middleware corsHeaders() => (innerHandler) {
   return (request) async {
-    // El navegador siempre manda una petición 'OPTIONS' fantasma antes del POST real
     if (request.method == 'OPTIONS') {
       return Response.ok('', headers: {
         'Access-Control-Allow-Origin': '*',
@@ -32,8 +30,7 @@ Middleware corsHeaders() => (innerHandler) {
         'Access-Control-Allow-Headers': 'Origin, Content-Type, Authorization',
       });
     }
-    
-    // Para el resto de peticiones normales, adjuntamos los permisos a la respuesta
+
     final response = await innerHandler(request);
     return response.change(headers: {
       'Access-Control-Allow-Origin': '*',
@@ -65,9 +62,11 @@ void main(List<String> args) async {
       }
     } catch (e, stackTrace) {
       print('=== ERROR FATAL EN REGISTRO ===');
-      print(e); 
+      print(e);
       print(stackTrace);
-      return Response.internalServerError(body: jsonEncode({'error': 'Error interno del servidor'}));
+      return Response.internalServerError(
+        body: jsonEncode({'error': 'Error interno del servidor'}),
+      );
     }
   });
 
@@ -81,7 +80,6 @@ void main(List<String> args) async {
       final usuario = datos['usuario'];
       final password = datos['password'];
 
-      // TRAMPA ANTI-HACKERS: ¿El usuario está bloqueado?
       if (cuentasBloqueadas.containsKey(usuario)) {
         final tiempoDesbloqueo = cuentasBloqueadas[usuario]!;
         if (DateTime.now().isBefore(tiempoDesbloqueo)) {
@@ -94,11 +92,10 @@ void main(List<String> args) async {
         }
       }
 
-      // Validar en SQLite
       final usuarioDb = db.validarLogin(usuario, password);
 
       if (usuarioDb != null) {
-        intentosFallidos.remove(usuario); // Borramos historial de fallos
+        intentosFallidos.remove(usuario);
 
         final jwt = JWT({
           'id_jugador': usuarioDb['id'],
@@ -132,9 +129,11 @@ void main(List<String> args) async {
       }
     } catch (e, stackTrace) {
       print('=== ERROR FATAL EN LOGIN ===');
-      print(e); 
+      print(e);
       print(stackTrace);
-      return Response.internalServerError(body: jsonEncode({'error': 'Error interno del servidor'}));
+      return Response.internalServerError(
+        body: jsonEncode({'error': 'Error interno del servidor'}),
+      );
     }
   });
 
@@ -150,7 +149,6 @@ void main(List<String> args) async {
 
       final token = authHeader.substring(7);
       final jwt = JWT.verify(token, SecretKey(secretoJWT));
-      
       final idJugador = jwt.payload['id_jugador'];
 
       final exito = db.borrarUsuario(idJugador);
@@ -158,7 +156,9 @@ void main(List<String> args) async {
       if (exito) {
         return Response.ok(jsonEncode({'mensaje': 'Cuenta borrada exitosamente'}));
       } else {
-        return Response.internalServerError(body: jsonEncode({'error': 'No se pudo borrar la cuenta'}));
+        return Response.internalServerError(
+          body: jsonEncode({'error': 'No se pudo borrar la cuenta'}),
+        );
       }
     } catch (e) {
       return Response.forbidden(jsonEncode({'error': 'Token inválido o caducado'}));
@@ -166,7 +166,7 @@ void main(List<String> args) async {
   });
 
   // ==========================================
-  // 3.5 RUTA DE PERFIL Y RANGO COMPETITIVO (Protegida con JWT)
+  // 3.5 RUTA DE PERFIL Y ELO COMPETITIVO (Protegida con JWT)
   // ==========================================
   router.get('/perfil', (Request request) async {
     try {
@@ -179,18 +179,20 @@ void main(List<String> args) async {
       final jwt = JWT.verify(token, SecretKey(secretoJWT));
       final nombreUsuario = jwt.payload['nombre'] as String;
 
-      final rango = db.obtenerRango(nombreUsuario);
-      if (rango == null) {
+      final elo = db.obtenerElo(nombreUsuario);
+      if (elo == null) {
         return Response.notFound(jsonEncode({'error': 'Usuario no encontrado'}));
       }
 
-      final nivelIndex = rango['nivel']!;
+      final info = SistemaRangos.obtenerInfoRango(elo);
       return Response.ok(
         jsonEncode({
           'usuario': nombreUsuario,
-          'nivelIndex': nivelIndex,
-          'nombreNivel': SistemaRangos.obtenerNombre(nivelIndex),
-          'puntos': rango['puntos']!,
+          'elo': elo,
+          'nivelIndex': info.nivelIndex,
+          'nombreNivel': info.nombreNivel,
+          'eloMinimoNivel': info.eloMinimo,
+          'eloSiguienteNivel': info.eloSiguiente,
         }),
         headers: {'Content-Type': 'application/json'},
       );
@@ -199,7 +201,7 @@ void main(List<String> args) async {
     }
   });
 
- // ==========================================
+  // ==========================================
   // 4. ENDPOINT MULTIJUGADOR (WEBSOCKETS)
   // ==========================================
   router.get('/ws', (Request request) async {
@@ -236,15 +238,13 @@ void main(List<String> args) async {
   // INICIAR EL SERVIDOR
   // ==========================================
   final handler = const Pipeline()
-      .addMiddleware(corsHeaders()) 
+      .addMiddleware(corsHeaders())
       .addMiddleware(logRequests())
       .addHandler(router.call);
-  
-  // Leemos el puerto que nos asigne la nube (Render) o usamos el 8080 en local
+
   final puertoEnv = Platform.environment['PORT'] ?? '8080';
   final port = int.parse(puertoEnv);
 
-  // Usamos anyIPv4 para que pueda escuchar peticiones locales y web de forma segura
   final server = await io.serve(handler, InternetAddress.anyIPv4, port);
   print('Servidor corriendo en http://${server.address.host}:${server.port}');
 }

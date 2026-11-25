@@ -16,18 +16,13 @@ class BaseDatos {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         usuario TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
-        nivel_competitivo INTEGER NOT NULL DEFAULT 0,
-        puntos_competitivos INTEGER NOT NULL DEFAULT 0
+        elo INTEGER NOT NULL DEFAULT 1000
       );
     ''');
 
     // Migración segura para bases de datos ya existentes
     try {
-      _db.execute('ALTER TABLE usuarios ADD COLUMN nivel_competitivo INTEGER NOT NULL DEFAULT 0;');
-    } catch (_) {}
-
-    try {
-      _db.execute('ALTER TABLE usuarios ADD COLUMN puntos_competitivos INTEGER NOT NULL DEFAULT 0;');
+      _db.execute('ALTER TABLE usuarios ADD COLUMN elo INTEGER NOT NULL DEFAULT 1000;');
     } catch (_) {}
 
     print('Base de datos SQLite inicializada correctamente.');
@@ -63,30 +58,26 @@ class BaseDatos {
     return null;
   }
 
-  Map<String, int>? obtenerRango(String usuario) {
+  int? obtenerElo(String usuario) {
     final ResultSet resultados = _db.select(
-      'SELECT nivel_competitivo, puntos_competitivos FROM usuarios WHERE usuario = ?',
+      'SELECT elo FROM usuarios WHERE usuario = ?',
       [usuario],
     );
 
     if (resultados.isEmpty) return null;
-
-    return {
-      'nivel': resultados.first['nivel_competitivo'] as int,
-      'puntos': resultados.first['puntos_competitivos'] as int,
-    };
+    return (resultados.first['elo'] as int?) ?? 1000;
   }
 
-  bool actualizarRango(String usuario, int nuevoNivel, int nuevosPuntos) {
+  bool actualizarElo(String usuario, int nuevoElo) {
     try {
       final stmt = _db.prepare(
-        'UPDATE usuarios SET nivel_competitivo = ?, puntos_competitivos = ? WHERE usuario = ?',
+        'UPDATE usuarios SET elo = ? WHERE usuario = ?',
       );
-      stmt.execute([nuevoNivel, nuevosPuntos, usuario]);
+      stmt.execute([nuevoElo, usuario]);
       stmt.dispose();
       return true;
     } catch (e) {
-      print('Error al actualizar rango de $usuario: $e');
+      print('Error al actualizar Elo de $usuario: $e');
       return false;
     }
   }

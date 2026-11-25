@@ -110,20 +110,6 @@ class GestorSalas {
     }
   }
 
-  Map<String, dynamic>? _aplicarCambioRango(String usuario, bool gano) {
-    final rangoActual = _db.obtenerRango(usuario);
-    if (rangoActual == null) return null;
-
-    final resultado = SistemaRangos.calcularNuevoEstado(
-      nivelActual: rangoActual['nivel']!,
-      puntosActuales: rangoActual['puntos']!,
-      gano: gano,
-    );
-
-    _db.actualizarRango(usuario, resultado.nivelIndex, resultado.puntos);
-    return resultado.toJson();
-  }
-
   void _procesarMensaje(Jugador jugador, Map<String, dynamic> datos) {
     final accion = datos['accion'];
 
@@ -298,26 +284,37 @@ class GestorSalas {
       case 'declarar_victoria':
         final sala = _salas[jugador.codigoSala];
         if (sala != null && sala.enJuego) {
-          final ranking = sala.jugadores
-              .map((j) => {
-                  'usuario': j.usuario,
-                  'puntuacion': j.puntuacion,
-                  'tablero': j.tablero,
-                })
-            .toList();
+          Map<String, ResultadoElo> resultadosElo = {};
 
-          ranking.sort((a, b) => (b['puntuacion'] as int).compareTo(a['puntuacion'] as int));
+          if (sala.esCompetitiva && sala.jugadores.length >= 2) {
+            final participantes = sala.jugadores.map((j) {
+              return ParticipanteElo(
+                usuario: j.usuario,
+                eloActual: _db.obtenerElo(j.usuario) ?? SistemaRangos.eloInicial,
+                puntuacion: j.puntuacion,
+              );
+            }).toList();
 
-          if (sala.esCompetitiva) {
-            for (int i = 0; i < ranking.length; i++) {
-              final item = ranking[i];
-              final gano = i == 0;
-              final infoRango = _aplicarCambioRango(item['usuario'] as String, gano);
-              if (infoRango != null) {
-                item['rango'] = infoRango;
-              }
+            resultadosElo = SistemaRangos.calcularEloPartida(participantes);
+
+            for (final res in resultadosElo.values) {
+              _db.actualizarElo(res.usuario, res.eloNuevo);
             }
           }
+
+          final ranking = sala.jugadores.map((j) {
+            final resElo = resultadosElo[j.usuario];
+            return {
+              'usuario': j.usuario,
+              'puntuacion': j.puntuacion,
+              'tablero': j.tablero,
+              if (resElo != null) 'rango': resElo.toJson(),
+            };
+          }).toList();
+
+          ranking.sort(
+            (a, b) => (b['puntuacion'] as int).compareTo(a['puntuacion'] as int),
+          );
 
           _notificarSala(sala, {
             'tipo': 'fin_de_partida',
@@ -341,12 +338,31 @@ class GestorSalas {
     sala.jugadoresTerminaronTurno.remove(jugadorQueSalio);
 
     Map<String, dynamic> cambiosRango = {};
-    if (sala.esCompetitiva) {
-      _aplicarCambioRango(jugadorQueSalio.usuario, false);
-      for (var restante in sala.jugadores) {
-        final info = _aplicarCambioRango(restante.usuario, true);
-        if (info != null) {
-          cambiosRango[restante.usuario] = info;
+    if (sala.esCompetitiva && sala.jugadores.isNotEmpty) {
+      final participantes = [
+        ParticipanteElo(
+          usuario: jugadorQueSalio.usuario,
+          eloActual: _db.obtenerElo(jugadorQueSalio.usuario) ?? SistemaRangos.eloInicial,
+          puntuacion: 0,
+        ),
+        for (final restante in sala.jugadores)
+          ParticipanteElo(
+            usuario: restante.usuario,
+            eloActual: _db.obtenerElo(restante.usuario) ?? SistemaRangos.eloInicial,
+            puntuacion: 1,
+          ),
+      ];
+
+      final resultados = SistemaRangos.calcularEloPartida(participantes);
+
+      for (final res in resultados.values) {
+        _db.actualizarElo(res.usuario, res.eloNuevo);
+      }
+
+      for (final restante in sala.jugadores) {
+        final res = resultados[restante.usuario];
+        if (res != null) {
+          cambiosRango[restante.usuario] = res.toJson();
         }
       }
     }
