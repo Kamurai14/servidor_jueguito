@@ -202,6 +202,38 @@ void main(List<String> args) async {
   });
 
   // ==========================================
+  // 3.6 RUTA DE HALL OF FAME (TOP JUGADORES POR ELO)
+  // ==========================================
+  router.get('/hall-of-fame', (Request request) async {
+    try {
+      final top = db.obtenerTopJugadores(limite: 25);
+
+      final lista = <Map<String, Object>>[];
+      for (int i = 0; i < top.length; i++) {
+        final elo = top[i]['elo'] as int;
+        final info = SistemaRangos.obtenerInfoRango(elo);
+
+        lista.add({
+          'posicion': i + 1,
+          'usuario': top[i]['usuario'] as String,
+          'elo': elo,
+          'nivelIndex': info.nivelIndex,
+          'nombreNivel': info.nombreNivel,
+        });
+      }
+
+      return Response.ok(
+        jsonEncode(lista),
+        headers: {'Content-Type': 'application/json'},
+      );
+    } catch (e) {
+      return Response.internalServerError(
+        body: jsonEncode({'error': 'No se pudo cargar el Hall of Fame'}),
+      );
+    }
+  });
+
+  // ==========================================
   // 4. ENDPOINT MULTIJUGADOR (WEBSOCKETS)
   // ==========================================
   router.get('/ws', (Request request) async {

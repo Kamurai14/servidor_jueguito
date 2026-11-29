@@ -20,12 +20,42 @@ class BaseDatos {
       );
     ''');
 
-    // Migración segura para bases de datos ya existentes
     try {
       _db.execute('ALTER TABLE usuarios ADD COLUMN elo INTEGER NOT NULL DEFAULT 1000;');
     } catch (_) {}
 
+    _sembrarUsuariosPrueba();
+
     print('Base de datos SQLite inicializada correctamente.');
+  }
+
+  void _sembrarUsuariosPrueba() {
+    final cuentasIniciales = [
+      {'usuario': 'maestro_pro', 'password': '123456', 'elo': 1950},
+      {'usuario': 'sofia_top', 'password': '123456', 'elo': 1640},
+      {'usuario': 'ivan', 'password': '123456', 'elo': 1480},
+      {'usuario': 'carlos_oro', 'password': '123456', 'elo': 1340},
+    ];
+
+    for (final cuenta in cuentasIniciales) {
+      final usuario = cuenta['usuario'] as String;
+      final password = cuenta['password'] as String;
+      final elo = cuenta['elo'] as int;
+
+      final existe = _db.select(
+        'SELECT id FROM usuarios WHERE usuario = ?',
+        [usuario],
+      );
+
+      if (existe.isEmpty) {
+        final hashSeguro = BCrypt.hashpw(password, BCrypt.gensalt());
+        final stmt = _db.prepare(
+          'INSERT INTO usuarios (usuario, password_hash, elo) VALUES (?, ?, ?)',
+        );
+        stmt.execute([usuario, hashSeguro, elo]);
+        stmt.dispose();
+      }
+    }
   }
 
   bool registrarUsuario(String usuario, String password) {
@@ -80,6 +110,20 @@ class BaseDatos {
       print('Error al actualizar Elo de $usuario: $e');
       return false;
     }
+  }
+
+  List<Map<String, Object>> obtenerTopJugadores({int limite = 25}) {
+    final ResultSet resultados = _db.select(
+      'SELECT usuario, elo FROM usuarios ORDER BY elo DESC, usuario ASC LIMIT ?',
+      [limite],
+    );
+
+    return resultados.map((fila) {
+      return {
+        'usuario': fila['usuario'] as String,
+        'elo': (fila['elo'] as int?) ?? 1000,
+      };
+    }).toList();
   }
 
   bool borrarUsuario(int idUsuario) {
