@@ -11,7 +11,16 @@ import 'package:servidor_jueguito/base_datos.dart';
 import 'package:servidor_jueguito/gestor_salas.dart';
 
 // --- VARIABLES GLOBALES ---
-const String secretoJWT = 'mi_secreto_super_seguro';
+final String secretoJWT = _obtenerSecretoJWT();
+
+String _obtenerSecretoJWT() {
+  final secretoEnv = Platform.environment['JWT_SECRET'];
+  if (secretoEnv != null && secretoEnv.trim().isNotEmpty) {
+    return secretoEnv;
+  }
+  print('ADVERTENCIA: JWT_SECRET no definido. Usando clave temporal de desarrollo.');
+  return 'dev_secreto_local_brilliant_cambiar_en_prod';
+}
 
 final db = BaseDatos();
 final gestorSalas = GestorSalas(db);
