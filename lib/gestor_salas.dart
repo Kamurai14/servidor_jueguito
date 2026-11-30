@@ -91,6 +91,7 @@ class GestorSalas {
         'tipo': 'lobby_actualizado',
         'mensaje': 'Tu rival se ha reconectado a la partida',
         'jugadores': salaRecuperada.obtenerNombresJugadores(),
+        'jugadoresInfo': _obtenerInfoJugadores(salaRecuperada),
       });
     } else {
       final jugador = Jugador(usuario, canal, esInvitado: esInvitado);
@@ -143,6 +144,7 @@ class GestorSalas {
           'mapa': mapaElegido,
           'esCompetitiva': esCompetitiva,
           'jugadores': nuevaSala.obtenerNombresJugadores(),
+          'jugadoresInfo': _obtenerInfoJugadores(nuevaSala),
         });
         break;
 
@@ -173,10 +175,12 @@ class GestorSalas {
               'esCompetitiva': sala.esCompetitiva,
               'anfitrion': sala.anfitrion.usuario,
               'jugadores': sala.obtenerNombresJugadores(),
+              'jugadoresInfo': _obtenerInfoJugadores(sala),
             });
             _notificarSala(sala, {
               'tipo': 'lobby_actualizado',
               'jugadores': sala.obtenerNombresJugadores(),
+              'jugadoresInfo': _obtenerInfoJugadores(sala),
             });
           }
         } else {
@@ -323,7 +327,6 @@ class GestorSalas {
             'ranking': ranking,
           });
 
-          // Dejamos la sala viva para permitir votación de revancha
           sala.enJuego = false;
           sala.votosRevancha.clear();
         }
@@ -436,6 +439,7 @@ class GestorSalas {
               'tipo': 'lobby_actualizado',
               'mensaje': 'Tu rival se desconectó. Démosle 20 segundos para regresar...',
               'jugadores': sala.obtenerNombresJugadores(),
+              'jugadoresInfo': _obtenerInfoJugadores(sala),
             });
 
             sala.timersDesconexion[jugador.usuario] = Timer(const Duration(seconds: 20), () {
@@ -464,12 +468,34 @@ class GestorSalas {
               _notificarSala(sala, {
                 'tipo': 'lobby_actualizado',
                 'jugadores': sala.obtenerNombresJugadores(),
+                'jugadoresInfo': _obtenerInfoJugadores(sala),
               });
             }
           }
         }
       }
     }
+  }
+
+  List _obtenerInfoJugadores(Sala sala) {
+    return sala.jugadores.map((j) {
+      if (j.esInvitado) {
+        return {
+          'usuario': j.usuario,
+          'elo': null,
+          'nivelIndex': -1,
+          'nombreNivel': 'Invitado',
+        };
+      }
+      final elo = _db.obtenerElo(j.usuario) ?? SistemaRangos.eloInicial;
+      final info = SistemaRangos.obtenerInfoRango(elo);
+      return {
+        'usuario': j.usuario,
+        'elo': elo,
+        'nivelIndex': info.nivelIndex,
+        'nombreNivel': info.nombreNivel,
+      };
+    }).toList();
   }
 
   void _notificarSala(Sala sala, Map<String, dynamic> mensaje) {
