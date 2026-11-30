@@ -26,6 +26,7 @@ class Sala {
   final Map<String, int> zonasReclamadas = {};
   final Set<Jugador> jugadoresListos = {};
   final Set<Jugador> jugadoresTerminaronTurno = {};
+  final Set<Jugador> votosRevancha = {};
 
   bool enJuego = false;
   String mapa;
@@ -321,7 +322,45 @@ class GestorSalas {
             'esCompetitiva': sala.esCompetitiva,
             'ranking': ranking,
           });
-          _salas.remove(sala.codigo);
+
+          // Dejamos la sala viva para permitir votación de revancha
+          sala.enJuego = false;
+          sala.votosRevancha.clear();
+        }
+        break;
+
+      case 'solicitar_revancha':
+        final sala = _salas[jugador.codigoSala];
+        if (sala != null && !sala.enJuego) {
+          sala.votosRevancha.add(jugador);
+
+          _notificarSala(sala, {
+            'tipo': 'revancha_actualizada',
+            'votos': sala.votosRevancha.length,
+            'total': sala.jugadores.length,
+          });
+
+          if (sala.votosRevancha.length >= sala.jugadores.length &&
+              sala.jugadores.length >= 2) {
+            sala.enJuego = true;
+            sala.votosRevancha.clear();
+            sala.jugadoresListos.clear();
+            sala.jugadoresTerminaronTurno.clear();
+            sala.turnosZonasReclamadas.clear();
+            sala.zonasReclamadasEnEsteTurno.clear();
+
+            for (final j in sala.jugadores) {
+              j.puntuacion = 0;
+              j.tablero = [];
+              j.seRindio = false;
+            }
+
+            _notificarSala(sala, {
+              'tipo': 'revancha_iniciada',
+              'mapa': sala.mapa,
+              'esCompetitiva': sala.esCompetitiva,
+            });
+          }
         }
         break;
 
@@ -336,6 +375,7 @@ class GestorSalas {
     sala.jugadores.remove(jugadorQueSalio);
     sala.jugadoresListos.remove(jugadorQueSalio);
     sala.jugadoresTerminaronTurno.remove(jugadorQueSalio);
+    sala.votosRevancha.remove(jugadorQueSalio);
 
     Map<String, dynamic> cambiosRango = {};
     if (sala.esCompetitiva && sala.jugadores.isNotEmpty) {
@@ -412,6 +452,7 @@ class GestorSalas {
           sala.jugadores.remove(jugador);
           sala.jugadoresListos.remove(jugador);
           sala.jugadoresTerminaronTurno.remove(jugador);
+          sala.votosRevancha.remove(jugador);
 
           if (sala.anfitrion == jugador) {
             _notificarSala(sala, {'tipo': 'sala_cerrada', 'razon': 'El anfitrión cerró la sala.'});
