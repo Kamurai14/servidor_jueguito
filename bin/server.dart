@@ -22,6 +22,32 @@ String _obtenerSecretoJWT() {
   return 'dev_secreto_local_brilliant_cambiar_en_prod';
 }
 
+String? _validarCredenciales(dynamic usuario, dynamic password) {
+  if (usuario is! String || password is! String) {
+    return 'Usuario y contraseña deben ser texto válido.';
+  }
+
+  final user = usuario.trim();
+  if (user.length < 3 || user.length > 20) {
+    return 'El usuario debe tener entre 3 y 20 caracteres.';
+  }
+
+  final regexUsuario = RegExp(r'^[a-zA-Z0-9_]+$');
+  if (!regexUsuario.hasMatch(user)) {
+    return 'El usuario solo puede contener letras, números y guion bajo (_).';
+  }
+
+  if (password.length < 6 || password.length > 32) {
+    return 'La contraseña debe tener entre 6 y 32 caracteres.';
+  }
+
+  if (password.contains(' ')) {
+    return 'La contraseña no puede contener espacios.';
+  }
+
+  return null; // Todo válido
+}
+
 final db = BaseDatos();
 final gestorSalas = GestorSalas(db);
 
@@ -62,7 +88,15 @@ void main(List<String> args) async {
       final usuario = datos['usuario'];
       final password = datos['password'];
 
-      final exito = db.registrarUsuario(usuario, password);
+      final errorValidacion = _validarCredenciales(usuario, password);
+      if (errorValidacion != null) {
+        return Response.badRequest(
+          body: jsonEncode({'error': errorValidacion}),
+          headers: {'Content-Type': 'application/json'},
+        );
+      }
+
+      final exito = db.registrarUsuario((usuario as String).trim(), password as String);
 
       if (exito) {
         return Response.ok(jsonEncode({'mensaje': 'Usuario registrado correctamente'}));
@@ -86,8 +120,21 @@ void main(List<String> args) async {
     try {
       final cuerpo = await request.readAsString();
       final datos = jsonDecode(cuerpo);
-      final usuario = datos['usuario'];
-      final password = datos['password'];
+      final usuarioRaw = datos['usuario'];
+      final passwordRaw = datos['password'];
+
+      if (usuarioRaw is! String ||
+          passwordRaw is! String ||
+          usuarioRaw.trim().isEmpty ||
+          passwordRaw.isEmpty) {
+        return Response.badRequest(
+          body: jsonEncode({'error': 'Debes ingresar usuario y contraseña.'}),
+          headers: {'Content-Type': 'application/json'},
+        );
+      }
+
+      final usuario = usuarioRaw.trim();
+      final password = passwordRaw;
 
       if (cuentasBloqueadas.containsKey(usuario)) {
         final tiempoDesbloqueo = cuentasBloqueadas[usuario]!;
