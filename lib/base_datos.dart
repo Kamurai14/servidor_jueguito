@@ -16,12 +16,12 @@ class BaseDatos {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         usuario TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
-        elo INTEGER NOT NULL DEFAULT 1000
+        elo INTEGER NOT NULL DEFAULT 0
       );
     ''');
 
     try {
-      _db.execute('ALTER TABLE usuarios ADD COLUMN elo INTEGER NOT NULL DEFAULT 1000;');
+      _db.execute('ALTER TABLE usuarios ADD COLUMN elo INTEGER NOT NULL DEFAULT 0;');
     } catch (_) {}
 
     _sembrarUsuariosPrueba();
@@ -31,10 +31,10 @@ class BaseDatos {
 
   void _sembrarUsuariosPrueba() {
     final cuentasIniciales = [
-      {'usuario': 'maestro_pro', 'password': '123456', 'elo': 1950},
-      {'usuario': 'sofia_top', 'password': '123456', 'elo': 1640},
-      {'usuario': 'ivan', 'password': '123456', 'elo': 1480},
-      {'usuario': 'carlos_oro', 'password': '123456', 'elo': 1340},
+      {'usuario': 'maestro_pro', 'password': '123456', 'elo': 950},
+      {'usuario': 'sofia_top', 'password': '123456', 'elo': 640},
+      {'usuario': 'ivan', 'password': '123456', 'elo': 480},
+      {'usuario': 'carlos_oro', 'password': '123456', 'elo': 340},
     ];
 
     for (final cuenta in cuentasIniciales) {
@@ -95,7 +95,7 @@ class BaseDatos {
     );
 
     if (resultados.isEmpty) return null;
-    return (resultados.first['elo'] as int?) ?? 1000;
+    return (resultados.first['elo'] as int?) ?? 0;
   }
 
   bool actualizarElo(String usuario, int nuevoElo) {
@@ -112,7 +112,7 @@ class BaseDatos {
     }
   }
 
-  List<Map<String, Object>> obtenerTopJugadores({int limite = 25}) {
+  List<Map<String, dynamic>> obtenerTopJugadores({int limite = 25}) {
     final ResultSet resultados = _db.select(
       'SELECT usuario, elo FROM usuarios ORDER BY elo DESC, usuario ASC LIMIT ?',
       [limite],
@@ -121,7 +121,7 @@ class BaseDatos {
     return resultados.map((fila) {
       return {
         'usuario': fila['usuario'] as String,
-        'elo': (fila['elo'] as int?) ?? 1000,
+        'elo': (fila['elo'] as int?) ?? 0,
       };
     }).toList();
   }

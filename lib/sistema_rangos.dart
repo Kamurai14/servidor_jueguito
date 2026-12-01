@@ -61,66 +61,66 @@ class ResultadoElo {
 }
 
 class SistemaRangos {
-  static const int eloInicial = 1000;
-  static const int eloMinimoGlobal = 100;
+  static const int eloInicial = 0;
+  static const int eloMinimoGlobal = 0;
 
   static InfoRango obtenerInfoRango(int elo) {
-    if (elo < 1150) {
+    if (elo < 150) {
       return const InfoRango(
         nivelIndex: 0,
         nombreNivel: 'Bronce',
-        eloMinimo: 1000,
-        eloSiguiente: 1150,
+        eloMinimo: 0,
+        eloSiguiente: 150,
       );
-    } else if (elo < 1300) {
+    } else if (elo < 300) {
       return const InfoRango(
         nivelIndex: 1,
         nombreNivel: 'Plata',
-        eloMinimo: 1150,
-        eloSiguiente: 1300,
+        eloMinimo: 150,
+        eloSiguiente: 300,
       );
-    } else if (elo < 1450) {
+    } else if (elo < 450) {
       return const InfoRango(
         nivelIndex: 2,
         nombreNivel: 'Oro',
-        eloMinimo: 1300,
-        eloSiguiente: 1450,
+        eloMinimo: 300,
+        eloSiguiente: 450,
       );
-    } else if (elo < 1600) {
+    } else if (elo < 600) {
       return const InfoRango(
         nivelIndex: 3,
         nombreNivel: 'Platino',
-        eloMinimo: 1450,
-        eloSiguiente: 1600,
+        eloMinimo: 450,
+        eloSiguiente: 600,
       );
-    } else if (elo < 1750) {
+    } else if (elo < 750) {
       return const InfoRango(
         nivelIndex: 4,
         nombreNivel: 'Diamante',
-        eloMinimo: 1600,
-        eloSiguiente: 1750,
+        eloMinimo: 600,
+        eloSiguiente: 750,
       );
-    } else if (elo < 1900) {
+    } else if (elo < 900) {
       return const InfoRango(
         nivelIndex: 5,
         nombreNivel: 'Maestro',
-        eloMinimo: 1750,
-        eloSiguiente: 1900,
+        eloMinimo: 750,
+        eloSiguiente: 900,
       );
     } else {
       return const InfoRango(
         nivelIndex: 6,
         nombreNivel: 'Gran Maestro',
-        eloMinimo: 1900,
-        eloSiguiente: 1900,
+        eloMinimo: 900,
+        eloSiguiente: 900,
         esMaximo: true,
       );
     }
   }
 
   static double _obtenerFactorK(int elo) {
-    if (elo >= 1900) return 16.0;
-    if (elo >= 1750) return 24.0;
+    if (elo >= 900) return 16.0;
+    if (elo >= 750) return 24.0;
     return 32.0;
   }
 
