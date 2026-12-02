@@ -28,8 +28,8 @@ String? _validarCredenciales(dynamic usuario, dynamic password) {
   }
 
   final user = usuario.trim();
-  if (user.length < 3 || user.length > 20) {
-    return 'El usuario debe tener entre 3 y 20 caracteres.';
+  if (user.length < 3 || user.length > 15) {
+    return 'El usuario debe tener entre 3 y 15 caracteres.';
   }
 
   final regexUsuario = RegExp(r'^[a-zA-Z0-9_]+$');
