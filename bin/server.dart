@@ -1,26 +1,22 @@
-import 'package:servidor_jueguito/sistema_rangos.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:shelf_router/shelf_router.dart';
-import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 
 import 'package:servidor_jueguito/base_datos.dart';
 import 'package:servidor_jueguito/gestor_salas.dart';
+import 'package:servidor_jueguito/servicios/servicio_jwt.dart';
+import 'package:servidor_jueguito/sistema_rangos.dart';
 
-// --- VARIABLES GLOBALES ---
-final String secretoJWT = _obtenerSecretoJWT();
+final db = BaseDatos();
+final servicioJwt = ServicioJwt();
+final gestorSalas = GestorSalas(db);
 
-String _obtenerSecretoJWT() {
-  final secretoEnv = Platform.environment['JWT_SECRET'];
-  if (secretoEnv != null && secretoEnv.trim().isNotEmpty) {
-    return secretoEnv;
-  }
-  print('ADVERTENCIA: JWT_SECRET no definido. Usando clave temporal de desarrollo.');
-  return 'dev_secreto_local_brilliant_cambiar_en_prod';
-}
+// --- SISTEMA ANTI FUERZA BRUTA ---
+final Map<String, int> intentosFallidos = {};
+final Map<String, DateTime> cuentasBloqueadas = {};
 
 String? _validarCredenciales(dynamic usuario, dynamic password) {
   if (usuario is! String || password is! String) {
@@ -45,46 +41,33 @@ String? _validarCredenciales(dynamic usuario, dynamic password) {
     return 'La contraseña no puede contener espacios.';
   }
 
-  return null; // Todo válido
+  return null;
 }
 
-final db = BaseDatos();
-final gestorSalas = GestorSalas(db);
-
-// --- SISTEMA ANTI FUERZA BRUTA ---
-final Map<String, int> intentosFallidos = {};
-final Map<String, DateTime> cuentasBloqueadas = {};
-
-// --- MIDDLEWARE PARA PERMITIR CONEXIONES WEB (CORS) ---
 Middleware corsHeaders() => (innerHandler) {
   return (request) async {
-    if (request.method == 'OPTIONS') {
-      return Response.ok('', headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Origin, Content-Type, Authorization',
-      });
-    }
-
-    final response = await innerHandler(request);
-    return response.change(headers: {
+    const headersCors = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Origin, Content-Type, Authorization',
-    });
+    };
+
+    if (request.method == 'OPTIONS') {
+      return Response.ok('', headers: headersCors);
+    }
+
+    final response = await innerHandler(request);
+    return response.change(headers: headersCors);
   };
 };
 
 void main(List<String> args) async {
   final router = Router();
 
-  // ==========================================
-  // 1. RUTA DE REGISTRO
-  // ==========================================
+  // 1. REGISTRO
   router.post('/registro', (Request request) async {
     try {
-      final cuerpo = await request.readAsString();
-      final datos = jsonDecode(cuerpo);
+      final datos = jsonDecode(await request.readAsString());
       final usuario = datos['usuario'];
       final password = datos['password'];
 
@@ -97,29 +80,22 @@ void main(List<String> args) async {
       }
 
       final exito = db.registrarUsuario((usuario as String).trim(), password as String);
-
       if (exito) {
         return Response.ok(jsonEncode({'mensaje': 'Usuario registrado correctamente'}));
-      } else {
-        return Response.forbidden(jsonEncode({'error': 'El usuario ya existe'}));
       }
+      return Response.forbidden(jsonEncode({'error': 'El usuario ya existe'}));
     } catch (e, stackTrace) {
-      print('=== ERROR FATAL EN REGISTRO ===');
-      print(e);
-      print(stackTrace);
+      print('=== ERROR FATAL EN REGISTRO ===\n$e\n$stackTrace');
       return Response.internalServerError(
         body: jsonEncode({'error': 'Error interno del servidor'}),
       );
     }
   });
 
-  // ==========================================
-  // 2. RUTA DE LOGIN (Con Anti Fuerza Bruta)
-  // ==========================================
+  // 2. LOGIN (Con Anti Fuerza Bruta)
   router.post('/login', (Request request) async {
     try {
-      final cuerpo = await request.readAsString();
-      final datos = jsonDecode(cuerpo);
+      final datos = jsonDecode(await request.readAsString());
       final usuarioRaw = datos['usuario'];
       final passwordRaw = datos['password'];
 
@@ -137,134 +113,102 @@ void main(List<String> args) async {
       final password = passwordRaw;
 
       if (cuentasBloqueadas.containsKey(usuario)) {
-        final tiempoDesbloqueo = cuentasBloqueadas[usuario]!;
-        if (DateTime.now().isBefore(tiempoDesbloqueo)) {
+        if (DateTime.now().isBefore(cuentasBloqueadas[usuario]!)) {
           return Response.forbidden(jsonEncode({
-            'error': 'Demasiados intentos fallidos. Intenta de nuevo en 15 minutos.'
+            'error': 'Demasiados intentos fallidos. Intenta de nuevo en 15 minutos.',
           }));
-        } else {
-          cuentasBloqueadas.remove(usuario);
-          intentosFallidos.remove(usuario);
         }
+        cuentasBloqueadas.remove(usuario);
+        intentosFallidos.remove(usuario);
       }
 
       final usuarioDb = db.validarLogin(usuario, password);
-
       if (usuarioDb != null) {
         intentosFallidos.remove(usuario);
 
-        final jwt = JWT({
-          'id_jugador': usuarioDb['id'],
-          'nombre': usuarioDb['usuario'],
-          'rol': 'jugador'
-        });
-
-        final token = jwt.sign(
-          SecretKey(secretoJWT),
-          expiresIn: const Duration(days: 7),
+        final token = servicioJwt.generarToken(
+          idJugador: usuarioDb['id'] as int,
+          nombre: usuarioDb['usuario'] as String,
         );
 
         return Response.ok(
           jsonEncode({'mensaje': 'Login exitoso', 'token': token}),
           headers: {'Content-Type': 'application/json'},
         );
-      } else {
-        intentosFallidos[usuario] = (intentosFallidos[usuario] ?? 0) + 1;
+      }
 
-        if (intentosFallidos[usuario]! >= 5) {
-          cuentasBloqueadas[usuario] = DateTime.now().add(const Duration(minutes: 15));
-          return Response.forbidden(jsonEncode({
-            'error': 'Has fallado 5 veces. Cuenta bloqueada por seguridad durante 15 minutos.'
-          }));
-        }
-
-        final intentosRestantes = 5 - intentosFallidos[usuario]!;
-        return Response(401, body: jsonEncode({
-          'error': 'Usuario o contraseña incorrectos. Intentos restantes: $intentosRestantes'
+      intentosFallidos[usuario] = (intentosFallidos[usuario] ?? 0) + 1;
+      if (intentosFallidos[usuario]! >= 5) {
+        cuentasBloqueadas[usuario] = DateTime.now().add(const Duration(minutes: 15));
+        return Response.forbidden(jsonEncode({
+          'error': 'Has fallado 5 veces. Cuenta bloqueada por seguridad durante 15 minutos.',
         }));
       }
+
+      final intentosRestantes = 5 - intentosFallidos[usuario]!;
+      return Response(
+        401,
+        body: jsonEncode({
+          'error': 'Usuario o contraseña incorrectos. Intentos restantes: $intentosRestantes',
+        }),
+      );
     } catch (e, stackTrace) {
-      print('=== ERROR FATAL EN LOGIN ===');
-      print(e);
-      print(stackTrace);
+      print('=== ERROR FATAL EN LOGIN ===\n$e\n$stackTrace');
       return Response.internalServerError(
         body: jsonEncode({'error': 'Error interno del servidor'}),
       );
     }
   });
 
-  // ==========================================
-  // 3. RUTA PARA BORRAR CUENTA (Protegida con JWT)
-  // ==========================================
+  // 3. BORRAR CUENTA
   router.delete('/borrar-cuenta', (Request request) async {
-    try {
-      final authHeader = request.headers['Authorization'];
-      if (authHeader == null || !authHeader.startsWith('Bearer ')) {
-        return Response.forbidden(jsonEncode({'error': 'Token no proporcionado'}));
-      }
-
-      final token = authHeader.substring(7);
-      final jwt = JWT.verify(token, SecretKey(secretoJWT));
-      final idJugador = jwt.payload['id_jugador'];
-
-      final exito = db.borrarUsuario(idJugador);
-
-      if (exito) {
-        return Response.ok(jsonEncode({'mensaje': 'Cuenta borrada exitosamente'}));
-      } else {
-        return Response.internalServerError(
-          body: jsonEncode({'error': 'No se pudo borrar la cuenta'}),
-        );
-      }
-    } catch (e) {
-      return Response.forbidden(jsonEncode({'error': 'Token inválido o caducado'}));
+    final payload = servicioJwt.verificarRequest(request);
+    if (payload == null) {
+      return Response.forbidden(jsonEncode({'error': 'Token no proporcionado o inválido'}));
     }
+
+    final exito = db.borrarUsuario(payload['id_jugador'] as int);
+    if (exito) {
+      return Response.ok(jsonEncode({'mensaje': 'Cuenta borrada exitosamente'}));
+    }
+    return Response.internalServerError(
+      body: jsonEncode({'error': 'No se pudo borrar la cuenta'}),
+    );
   });
 
-  // ==========================================
-  // 3.5 RUTA DE PERFIL Y ELO COMPETITIVO (Protegida con JWT)
-  // ==========================================
+  // 4. PERFIL Y ELO COMPETITIVO
   router.get('/perfil', (Request request) async {
-    try {
-      final authHeader = request.headers['Authorization'];
-      if (authHeader == null || !authHeader.startsWith('Bearer ')) {
-        return Response.forbidden(jsonEncode({'error': 'Token no proporcionado'}));
-      }
-
-      final token = authHeader.substring(7);
-      final jwt = JWT.verify(token, SecretKey(secretoJWT));
-      final nombreUsuario = jwt.payload['nombre'] as String;
-
-      final elo = db.obtenerElo(nombreUsuario);
-      if (elo == null) {
-        return Response.notFound(jsonEncode({'error': 'Usuario no encontrado'}));
-      }
-
-      final info = SistemaRangos.obtenerInfoRango(elo);
-      return Response.ok(
-        jsonEncode({
-          'usuario': nombreUsuario,
-          'elo': elo,
-          'nivelIndex': info.nivelIndex,
-          'nombreNivel': info.nombreNivel,
-          'eloMinimoNivel': info.eloMinimo,
-          'eloSiguienteNivel': info.eloSiguiente,
-        }),
-        headers: {'Content-Type': 'application/json'},
-      );
-    } catch (e) {
-      return Response.forbidden(jsonEncode({'error': 'Token inválido o caducado'}));
+    final payload = servicioJwt.verificarRequest(request);
+    if (payload == null) {
+      return Response.forbidden(jsonEncode({'error': 'Token no proporcionado o inválido'}));
     }
+
+    final nombreUsuario = payload['nombre'] as String;
+    final elo = db.obtenerElo(nombreUsuario);
+    if (elo == null) {
+      return Response.notFound(jsonEncode({'error': 'Usuario no encontrado'}));
+    }
+
+    final info = SistemaRangos.obtenerInfoRango(elo);
+    return Response.ok(
+      jsonEncode({
+        'usuario': nombreUsuario,
+        'elo': elo,
+        'nivelIndex': info.nivelIndex,
+        'nombreNivel': info.nombreNivel,
+        'eloMinimoNivel': info.eloMinimo,
+        'eloSiguienteNivel': info.eloSiguiente,
+      }),
+      headers: {'Content-Type': 'application/json'},
+    );
   });
 
-  // ==========================================
-  // 3.6 RUTA DE HALL OF FAME (TOP JUGADORES POR ELO)
-  // ==========================================
+  // 5. HALL OF FAME
   router.get('/hall-of-fame', (Request request) async {
     try {
       final top = db.obtenerTopJugadores(limite: 25);
 
-      final lista = <Map<String, Object>>[];
+      final List< Map<String, Object> > lista = [];
       for (int i = 0; i < top.length; i++) {
         final elo = top[i]['elo'] as int;
         final info = SistemaRangos.obtenerInfoRango(elo);
@@ -289,9 +233,7 @@ void main(List<String> args) async {
     }
   });
 
-  // ==========================================
-  // 4. ENDPOINT MULTIJUGADOR (WEBSOCKETS)
-  // ==========================================
+  // 6. WEBSOCKETS MULTIJUGADOR
   router.get('/ws', (Request request) async {
     final token = request.url.queryParameters['token'];
     final invitado = request.url.queryParameters['invitado'];
@@ -300,14 +242,11 @@ void main(List<String> args) async {
     bool esInvitado = false;
 
     if (token != null) {
-      try {
-        final jwt = JWT.verify(token, SecretKey(secretoJWT));
-        usuarioJugador = jwt.payload['nombre'];
-      } catch (e) {
-        return Response.forbidden(
-          jsonEncode({'error': 'Token inválido o expirado'}),
-        );
+      final payload = servicioJwt.verificarToken(token);
+      if (payload == null) {
+        return Response.forbidden(jsonEncode({'error': 'Token inválido o expirado'}));
       }
+      usuarioJugador = payload['nombre'] as String;
     } else if (invitado != null && invitado.startsWith('Anonimo')) {
       usuarioJugador = invitado;
       esInvitado = true;
@@ -322,17 +261,12 @@ void main(List<String> args) async {
     return await handler(request);
   });
 
-  // ==========================================
-  // INICIAR EL SERVIDOR
-  // ==========================================
   final handler = const Pipeline()
       .addMiddleware(corsHeaders())
       .addMiddleware(logRequests())
       .addHandler(router.call);
 
-  final puertoEnv = Platform.environment['PORT'] ?? '8080';
-  final port = int.parse(puertoEnv);
-
+  final port = int.parse(Platform.environment['PORT'] ?? '8080');
   final server = await io.serve(handler, InternetAddress.anyIPv4, port);
   print('Servidor corriendo en http://${server.address.host}:${server.port}');
 }
