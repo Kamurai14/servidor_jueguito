@@ -15,8 +15,9 @@ class Jugador {
 
 class Sala {
   final String codigo;
-  final Jugador anfitrion;
+  Jugador anfitrion;
   final bool esCompetitiva;
+  final bool esPublica;
   final List<Jugador> jugadores = [];
 
   final Set<Jugador> jugadoresListos = {};
@@ -34,6 +35,7 @@ class Sala {
     this.anfitrion, {
     this.mapa = 'mapa1',
     this.esCompetitiva = false,
+    this.esPublica = false,
   }) {
     jugadores.add(anfitrion);
   }

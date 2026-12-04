@@ -78,6 +78,9 @@ class GestorSalas {
       case 'unirse_sala':
         _manejarUnirseSala(jugador, datos);
         break;
+      case 'buscar_partida':
+        _manejarBuscarPartida(jugador, datos);
+        break;
       case 'iniciar_partida':
         _manejarIniciarPartida(jugador);
         break;
@@ -139,6 +142,76 @@ class GestorSalas {
       'jugadores': nuevaSala.obtenerNombresJugadores(),
       'jugadoresInfo': _obtenerInfoJugadores(nuevaSala),
     });
+  }
+
+  void _manejarBuscarPartida(Jugador jugador, Map<String, dynamic> datos) {
+    final bool esCompetitiva = datos['esCompetitiva'] == true;
+
+    if (esCompetitiva && jugador.esInvitado) {
+      _enviar(jugador.canal, {
+        'tipo': 'error',
+        'mensaje': 'Debes iniciar sesión para buscar una partida competitiva.',
+      });
+      return;
+    }
+
+    // Buscar una sala pública del mismo modo que no haya empezado y tenga cupo (< 6)
+    Sala? salaDisponible;
+    for (final sala in _salas.values) {
+      if (sala.esPublica &&
+          sala.esCompetitiva == esCompetitiva &&
+          !sala.enJuego &&
+          sala.jugadores.length < 6) {
+        salaDisponible = sala;
+        break;
+      }
+    }
+
+    if (salaDisponible != null) {
+      jugador.codigoSala = salaDisponible.codigo;
+      salaDisponible.jugadores.add(jugador);
+
+      _enviar(jugador.canal, {
+        'tipo': 'unido_exitosamente',
+        'codigo': salaDisponible.codigo,
+        'mapa': salaDisponible.mapa,
+        'esCompetitiva': salaDisponible.esCompetitiva,
+        'esPublica': true,
+        'anfitrion': salaDisponible.anfitrion.usuario,
+        'jugadores': salaDisponible.obtenerNombresJugadores(),
+        'jugadoresInfo': _obtenerInfoJugadores(salaDisponible),
+      });
+
+      _notificarSala(salaDisponible, {
+        'tipo': 'lobby_actualizado',
+        'anfitrion': salaDisponible.anfitrion.usuario,
+        'jugadores': salaDisponible.obtenerNombresJugadores(),
+        'jugadoresInfo': _obtenerInfoJugadores(salaDisponible),
+      });
+    } else {
+      // Si no hay ninguna abierta (o ya están llenas), creamos una sala pública nueva
+      final codigo = _generarCodigo();
+      jugador.codigoSala = codigo;
+      final mapaElegido = (datos['mapa'] as String?) ?? 'mapa1';
+      final nuevaSala = Sala(
+        codigo,
+        jugador,
+        mapa: mapaElegido,
+        esCompetitiva: esCompetitiva,
+        esPublica: true,
+      );
+      _salas[codigo] = nuevaSala;
+
+      _enviar(jugador.canal, {
+        'tipo': 'sala_creada',
+        'codigo': codigo,
+        'mapa': mapaElegido,
+        'esCompetitiva': esCompetitiva,
+        'esPublica': true,
+        'jugadores': nuevaSala.obtenerNombresJugadores(),
+        'jugadoresInfo': _obtenerInfoJugadores(nuevaSala),
+      });
+    }
   }
 
   void _manejarUnirseSala(Jugador jugador, Map<String, dynamic> datos) {
@@ -445,14 +518,26 @@ class GestorSalas {
     sala.jugadoresTerminaronTurno.remove(jugador);
     sala.votosRevancha.remove(jugador);
 
-    if (sala.anfitrion == jugador) {
-      _notificarSala(sala, {'tipo': 'sala_cerrada', 'razon': 'El anfitrión cerró la sala.'});
+    if (sala.jugadores.isEmpty) {
       _salas.remove(jugador.codigoSala);
-    } else if (sala.jugadores.isEmpty) {
-      _salas.remove(jugador.codigoSala);
+    } else if (sala.anfitrion == jugador) {
+      if (sala.esPublica) {
+        sala.anfitrion = sala.jugadores.first;
+        _notificarSala(sala, {
+          'tipo': 'lobby_actualizado',
+          'anfitrion': sala.anfitrion.usuario,
+          'mensaje': 'Nuevo anfitrión: ${sala.anfitrion.usuario}',
+          'jugadores': sala.obtenerNombresJugadores(),
+          'jugadoresInfo': _obtenerInfoJugadores(sala),
+        });
+      } else {
+        _notificarSala(sala, {'tipo': 'sala_cerrada', 'razon': 'El anfitrión cerró la sala.'});
+        _salas.remove(jugador.codigoSala);
+      }
     } else {
       _notificarSala(sala, {
         'tipo': 'lobby_actualizado',
+        'anfitrion': sala.anfitrion.usuario,
         'jugadores': sala.obtenerNombresJugadores(),
         'jugadoresInfo': _obtenerInfoJugadores(sala),
       });
